@@ -1,19 +1,16 @@
-import { SUPABASE_URL, SUPABASE_ANON_KEY } from "./config.js";
 import { days, itemPlan, summary, today, STATE_LABEL } from "./calc.js";
 
-const APP_VERSION = "1.0.0";
-const params = new URLSearchParams(location.search);
-const DEMO = params.has("demo"); // ?demo = 예시 데이터(관리자), ?demo=view = 예시 데이터(열람)
+const APP_VERSION = "2.0.0";
+// 노트북에서 편집.bat(server.py)으로 열면 편집 모드, 웹 주소(GitHub Pages)로 열면 보기 전용
+const EDIT = ["localhost", "127.0.0.1"].includes(location.hostname);
 const $app = document.getElementById("app");
-const S = { projects: [], items: [], admin: false };
-let sb;
+const S = { projects: [], items: [], admin: EDIT };
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const ICON = {
   plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
   back: '<svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>',
   edit: '<svg viewBox="0 0 24 24"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z"/></svg>',
-  logout: '<svg viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4M16 17l5-5-5-5M21 12H9"/></svg>',
 };
 
 function addDays(d, n) {
@@ -24,66 +21,36 @@ const md = (d) => `${+d.slice(5, 7)}/${+d.slice(8, 10)}`;
 const stamp = (iso) => { const d = new Date(iso); return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
 const itemsOf = (pid) => S.items.filter((i) => i.project_id === pid);
 
-// ---------- 데이터 ----------
-function supabaseApi() {
-  const q = async (p) => {
-    const { data, error } = await p;
-    if (error) {
-      // 로그인 만료 → 로그인 화면으로 (onAuthStateChange)
-      if (error.code === "PGRST301" || /jwt/i.test(error.message)) await sb.auth.signOut();
-      throw error;
-    }
-    return data;
-  };
-  return {
-    load: async () => {
-      const [projects, items] = await Promise.all([
-        q(sb.from("projects").select("*").order("created_at", { ascending: false })),
-        q(sb.from("items").select("*").order("start_date").order("sort")),
-      ]);
-      return { projects, items };
-    },
-    save: (table, row) => q(sb.from(table).upsert(row)),
-    remove: (table, id) => q(sb.from(table).delete().eq("id", id)),
-    isAdmin: () => q(sb.rpc("is_admin")),
-  };
+// ---------- 데이터: data.json 하나 ----------
+// 보기: 웹 주소의 data.json을 읽음 / 편집: 노트북의 server.py가 data.json에 저장 (backups/에 이전 버전 보관)
+let db = { projects: [], items: [] };
+const api = {
+  load: async () => {
+    const r = await fetch("data.json?t=" + Date.now(), { cache: "no-store" });
+    db = r.status === 404 ? { projects: [], items: [] } : await r.json();
+    if (!r.ok && r.status !== 404) throw new Error("data.json " + r.status);
+    return {
+      projects: [...db.projects].sort((a, b) => b.created_at.localeCompare(a.created_at)),
+      items: [...db.items].sort((a, b) => a.start_date.localeCompare(b.start_date) || a.sort - b.sort),
+    };
+  },
+  save: (table, row) => commit((d) => {
+    const i = d[table].findIndex((r) => r.id === row.id);
+    if (i >= 0) d[table][i] = { ...d[table][i], ...row };
+    else d[table].push({ note: "", status_note: "", status_at: null, ...row, id: crypto.randomUUID(), created_at: new Date().toISOString() });
+  }),
+  remove: (table, id) => commit((d) => {
+    d[table] = d[table].filter((r) => r.id !== id);
+    if (table === "projects") d.items = d.items.filter((r) => r.project_id !== id);
+  }),
+};
+async function commit(change) {
+  const next = structuredClone(db);
+  change(next);
+  const r = await fetch("api/save", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(next) });
+  if (!r.ok) throw new Error(await r.text() || "저장 서버 응답 없음");
+  db = next;
 }
-
-function demoApi() {
-  const t = today(), D = (n) => addDays(t, n);
-  const db = {
-    projects: [
-      { id: "p1", name: "세경하이테크 P-Film 검사기", note: "LGD 출하", status_note: "제작 공정 진행 중.\n외관 검사 지그 입고 지연(12/9 예정) — 조립 일정 2일 밀림.", status_at: new Date().toISOString(), created_at: "3" },
-      { id: "p2", name: "AOI 장비 개조", note: "", status_note: "셋업 완료, 고객 승인 대기", status_at: new Date(Date.now() - 2 * 864e5).toISOString(), created_at: "2" },
-      { id: "p3", name: "포장 라인 개선", note: "사내 과제", status_note: "", status_at: null, created_at: "1" },
-    ],
-    items: [
-      { id: "i1", project_id: "p1", name: "설계", start_date: D(-20), end_date: D(-11), progress: 100, note: "", sort: 1 },
-      { id: "i2", project_id: "p1", name: "부품 발주/입고", start_date: D(-12), end_date: D(-3), progress: 90, note: "지그 1종 미입고", sort: 2 },
-      { id: "i3", project_id: "p1", name: "제작/조립", start_date: D(-4), end_date: D(9), progress: 15, note: "", sort: 3 },
-      { id: "i4", project_id: "p1", name: "출하 검사", start_date: D(10), end_date: D(14), progress: 0, note: "포장 출하 Check List", sort: 4 },
-      { id: "i5", project_id: "p2", name: "현장 셋업", start_date: D(-15), end_date: D(-5), progress: 100, note: "", sort: 1 },
-      { id: "i6", project_id: "p2", name: "고객 승인", start_date: D(-4), end_date: D(3), progress: 80, note: "", sort: 2 },
-      { id: "i7", project_id: "p3", name: "현황 조사", start_date: D(-30), end_date: D(-20), progress: 100, note: "", sort: 1 },
-      { id: "i8", project_id: "p3", name: "개선안 적용", start_date: D(-19), end_date: D(-1), progress: 100, note: "", sort: 2 },
-    ],
-  };
-  return {
-    load: async () => structuredClone(db),
-    save: async (table, row) => {
-      const list = db[table], i = list.findIndex((r) => r.id === row.id);
-      if (i >= 0) list[i] = { ...list[i], ...row };
-      else list.unshift({ status_note: "", note: "", created_at: String(Date.now()), ...row, id: crypto.randomUUID() });
-    },
-    remove: async (table, id) => {
-      db[table] = db[table].filter((r) => r.id !== id);
-      if (table === "projects") db.items = db.items.filter((r) => r.project_id !== id);
-    },
-    isAdmin: async () => params.get("demo") !== "view",
-  };
-}
-
-let api;
 
 // ---------- 창 (품질 앱과 같은 방식, alert/confirm 대신) ----------
 function toast(msg) {
@@ -148,7 +115,7 @@ function topbar(title, sub, { back = false, right = "" } = {}) {
     ${back ? `<a class="icon-btn" href="#/" aria-label="목록으로">${ICON.back}</a>` : ""}
     <div class="title">${esc(title)}<small>${esc(sub)}</small></div>
     ${right}
-    ${DEMO ? "" : `<button class="icon-btn" data-action="logout" aria-label="로그아웃" title="로그아웃">${ICON.logout}</button>`}
+    ${EDIT ? `<button class="btn primary sm" data-action="publish" title="팀원이 보는 웹 주소에 지금 내용을 올립니다">웹에 게시</button>` : ""}
   </header>`;
 }
 
@@ -156,7 +123,7 @@ const chip = (s) => s ? `<span class="chip ${s.state}">${STATE_LABEL[s.state]}${
 const period = (s) => s ? `${s.start} ~ ${s.end} (${days(s.start, s.end)}일)` : "기간 없음";
 
 function listView() {
-  const role = S.admin ? "관리자" : "열람 전용";
+  const role = EDIT ? "편집 모드" : "보기 전용";
   const cards = S.projects.map((p) => {
     const s = summary(itemsOf(p.id));
     return `<a class="card pcard" href="#/p/${p.id}">
@@ -167,11 +134,10 @@ function listView() {
       ${p.status_note ? `<div class="pmemo"><span>${esc(p.status_note.split("\n")[0])}</span><small>${p.status_at ? stamp(p.status_at) : ""}</small></div>` : ""}
     </a>`;
   }).join("");
-  return `${topbar("프로젝트 관리", `프로젝트 ${S.projects.length}건 · ${role}${DEMO ? " · 예시 데이터" : ""}`)}
+  return `${topbar("프로젝트 관리", `프로젝트 ${S.projects.length}건 · ${role}${db.saved_at ? ` · ${stamp(db.saved_at)} 업데이트` : ""}`)}
   <main class="pad">
     ${S.admin ? `<div class="section-head"><h2>프로젝트</h2><button class="btn primary sm" data-action="project-new">${ICON.plus}프로젝트 추가</button></div>` : ""}
     ${cards ? `<div class="plist">${cards}</div>` : `<div class="empty"><h2>프로젝트가 없습니다</h2>${S.admin ? "<p>위의 [프로젝트 추가]로 시작하세요.</p>" : ""}</div>`}
-    ${S.admin ? `<div class="foot"><button class="btn sm" data-action="backup">백업 받기</button> <button class="btn sm" data-action="restore">백업에서 복원</button></div>` : ""}
     <p class="foot">v${APP_VERSION}</p>
   </main>`;
 }
@@ -292,35 +258,16 @@ function itemForm(p, it) {
   });
 }
 
-// ---------- 백업 (클라우드 정책 변경·데이터 손실 대비, 노트북에 파일로 보관) ----------
-async function backup() {
+// 웹에 게시: server.py가 deploy-github.ps1을 실행 (GitHub Pages 반영까지 1분 정도)
+async function publish() {
+  if (!(await confirmBox("지금 내용을 웹에 게시할까요?\n팀원 화면에는 1분쯤 뒤에 반영됩니다."))) return;
+  toast("게시하는 중...");
   try {
-    const { projects, items } = await api.load();
-    const blob = new Blob([JSON.stringify({ app: "project-board", exported_at: new Date().toISOString(), projects, items }, null, 1)], { type: "application/json" });
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = `프로젝트관리_백업_${today()}.json`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-  } catch (e) { toast("백업 실패: " + (e.message || e)); }
-}
-
-function restore() {
-  const inp = document.createElement("input");
-  inp.type = "file";
-  inp.accept = ".json,application/json";
-  inp.onchange = async () => {
-    let d;
-    try { d = JSON.parse(await inp.files[0].text()); } catch { return toast("백업 파일을 읽지 못했습니다"); }
-    if (d?.app !== "project-board" || !Array.isArray(d.projects) || !Array.isArray(d.items)) return toast("이 프로그램의 백업 파일이 아닙니다");
-    // 덮어쓰기(같은 id는 백업 내용으로, 지금만 있는 프로젝트는 그대로 둠)
-    if (!(await confirmBox(`백업(${d.exported_at?.slice(0, 10)})에서 복원할까요?\n프로젝트 ${d.projects.length}개, 항목 ${d.items.length}개를 백업 내용으로 덮어씁니다.`))) return;
-    write((async () => {
-      for (const p of d.projects) await api.save("projects", p);
-      for (const it of d.items) await api.save("items", it);
-    })(), "복원했습니다");
-  };
-  inp.click();
+    const r = await fetch("api/publish", { method: "POST" });
+    const t = await r.text();
+    if (!r.ok) throw new Error(t);
+    toast(/No changes/.test(t) ? "바뀐 내용이 없습니다" : "게시했습니다. 1분쯤 뒤 반영됩니다");
+  } catch (e) { toast("게시 실패: " + (e.message || e).slice(0, 200)); }
 }
 
 document.addEventListener("click", async (e) => {
@@ -328,7 +275,7 @@ document.addEventListener("click", async (e) => {
   if (!a) return;
   const p = curProject();
   switch (a.dataset.action) {
-    case "logout": await sb.auth.signOut(); break;
+    case "publish": publish(); break;
     case "project-new": projectForm(); break;
     case "project-edit": projectForm(p); break;
     case "memo-edit": memoForm(p); break;
@@ -340,57 +287,21 @@ document.addEventListener("click", async (e) => {
         write(api.remove("projects", p.id), "삭제했습니다");
       }
       break;
-    case "backup": backup(); break;
-    case "restore": restore(); break;
     case "item-delete":
       if (await confirmBox("이 항목을 삭제할까요?")) write(api.remove("items", a.dataset.id), "삭제했습니다");
       break;
   }
 });
 
-// ---------- 로그인 ----------
-function loginView() {
-  closeSheet();
-  $app.innerHTML = `<form class="card login">
-    <h1>프로젝트 관리</h1>
-    <p class="muted small" style="margin:0">회사 계정으로 로그인하세요.</p>
-    <label class="field"><span>이메일</span><input name="email" type="email" autocomplete="username" required></label>
-    <label class="field"><span>비밀번호</span><input name="pw" type="password" autocomplete="current-password" required></label>
-    <p class="err" hidden></p>
-    <button class="btn primary">로그인</button>
-  </form>`;
-  const f = $app.querySelector("form"), err = f.querySelector(".err");
-  f.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    err.hidden = true;
-    const { error } = await sb.auth.signInWithPassword({ email: f.email.value.trim(), password: f.pw.value });
-    if (error) { err.textContent = "이메일 또는 비밀번호가 맞지 않습니다."; err.hidden = false; return; }
-    start();
-  });
-}
-
 async function start() {
   try {
-    S.admin = await api.isAdmin();
     await refresh();
   } catch (e) {
-    $app.innerHTML = `<div class="empty"><h2>불러오지 못했습니다</h2><p>${esc(e.message || e)}</p><button class="btn" onclick="location.reload()">다시 시도</button> ${DEMO ? "" : `<button class="btn ghost" data-action="logout">로그아웃</button>`}</div>`;
+    $app.innerHTML = `<div class="empty"><h2>불러오지 못했습니다</h2><p>${esc(e.message || e)}</p><button class="btn" onclick="location.reload()">다시 시도</button></div>`;
   }
 }
 
 window.addEventListener("hashchange", route);
-// 열람하는 사람이 탭을 다시 볼 때 최신 내용으로
-document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && S.projects.length && !document.querySelector(".sheet-overlay")) refresh().catch(() => {}); });
-
-if (DEMO) {
-  api = demoApi();
-  start();
-} else if (!SUPABASE_URL) {
-  $app.innerHTML = `<div class="empty"><h2>설정이 필요합니다</h2><p>config.js에 Supabase 주소와 키를 넣으세요.<br>예시 화면: <a href="?demo" style="color:var(--primary)">?demo</a></p></div>`;
-} else {
-  sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
-  api = supabaseApi();
-  sb.auth.onAuthStateChange((ev) => { if (ev === "SIGNED_OUT") { Object.assign(S, { projects: [], items: [], admin: false }); loginView(); } });
-  const { data } = await sb.auth.getSession();
-  data.session ? start() : loginView();
-}
+// 보는 사람이 탭을 다시 볼 때 최신 내용으로
+document.addEventListener("visibilitychange", () => { if (!EDIT && document.visibilityState === "visible") refresh().catch(() => {}); });
+start();
