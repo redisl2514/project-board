@@ -374,7 +374,7 @@ async function start() {
     S.admin = await api.isAdmin();
     await refresh();
   } catch (e) {
-    $app.innerHTML = `<div class="empty"><h2>불러오지 못했습니다</h2><p>${esc(e.message || e)}</p><button class="btn" onclick="location.reload()">다시 시도</button></div>`;
+    $app.innerHTML = `<div class="empty"><h2>불러오지 못했습니다</h2><p>${esc(e.message || e)}</p><button class="btn" onclick="location.reload()">다시 시도</button> ${DEMO ? "" : `<button class="btn ghost" data-action="logout">로그아웃</button>`}</div>`;
   }
 }
 
